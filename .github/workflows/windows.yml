@@ -1,0 +1,61 @@
+name: Windows x64 build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content src/SoundSplitter.csproj
+          $version = $project.Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
+          "value=$version" >> $env:GITHUB_OUTPUT
+      - name: Build Windows app
+        run: dotnet publish src/SoundSplitter.csproj -c Release -r win-x64 --self-contained true -o publish
+      - name: Install Inno Setup if needed
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          if (!(Test-Path $iscc)) { throw 'Inno Setup missing' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & $env:ISCC "/DMyVersion=${{ steps.version.outputs.value }}" installer/SoundSplitter.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash artifacts/*.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SoundSplitter-Windows-x64
+          path: artifacts/*.exe
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SoundSplitter-Windows-x64
+          path: artifacts
+      - name: Create draft release for manual approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" artifacts/*.exe --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sound Splitter $GITHUB_REF_NAME" --generate-notes
