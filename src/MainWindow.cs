@@ -4,6 +4,9 @@ using System.Windows.Media;
 using System.Windows.Input;
 using System.Windows.Threading;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
 using System.Text.Json;
 
 namespace SoundSplitter;
@@ -11,7 +14,8 @@ namespace SoundSplitter;
 public sealed class MixerSettings
 {
     public List<string> Outputs { get; set; } = new();
-    public bool Initialized { get; set; }
+    public bool ManualLayout { get; set; }
+    public Dictionary<string,string> Assignments { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool AutoUpdate { get; set; } = true;
 }
 
@@ -20,7 +24,10 @@ public sealed class MainWindow : Window
     readonly Audio audio = new();
     readonly MixerSettings settings;
     readonly string settingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Sound Splitter","settings.json");
-    readonly StackPanel root = new(), devices = new();
+    readonly StackPanel root = new(), devices = new(), available = new();
+    readonly Dictionary<string, ImageSource?> icons = new(StringComparer.OrdinalIgnoreCase);
+    const string DragFormat = "SoundSplitter.AudioAppKey";
+    bool dragging;
     readonly TextBlock status = new();
     readonly ComboBox addDevice = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(4) };
@@ -32,15 +39,17 @@ public sealed class MainWindow : Window
     public MainWindow()
     {
         settings = Load();
-        Title = "Sound Splitter by Maximilian — 0.1.0 Testversion";
-        Width=1040; Height=750; MinWidth=660; MinHeight=450;
+        settings.Assignments = new Dictionary<string,string>(settings.Assignments ?? new Dictionary<string,string>(), StringComparer.OrdinalIgnoreCase);
+        if(!settings.ManualLayout) { settings.Outputs.Clear(); settings.Assignments.Clear(); settings.ManualLayout=true; Save(); }
+        Title = "Sound Splitter by Maximilian — 0.2.0 Testversion";
+        Width=1000; Height=690; MinWidth=760; MinHeight=450;
         Background = new SolidColorBrush(Color.FromRgb(20,21,30)); Foreground=Brushes.White;
         FontFamily=new FontFamily("Segoe UI"); FontSize=14;
-        root.Margin=new Thickness(26);
+        root.Margin=new Thickness(18);
         var scroll=new ScrollViewer{Content=root,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         Content=scroll;
         var title=Label("Sound Splitter",30); title.FontWeight=FontWeights.SemiBold; root.Children.Add(title);
-        root.Children.Add(Label("by Maximilian  ·  Windows x64  ·  0.1.0 Testversion",13,accent));
+        root.Children.Add(Label("by Maximilian  ·  Windows x64  ·  0.2.0 Testversion",13,accent));
         var bar=new WrapPanel{Margin=new Thickness(0,20,0,14)};
         addDevice.Width=275; addDevice.Margin=new Thickness(0,0,8,4); bar.Children.Add(addDevice);
         bar.Children.Add(Button("+ Ausgang",()=>{ if(addDevice.SelectedItem is Output d) { settings.Outputs.Add(d.Id); Save(); Refresh(true); } }));
@@ -51,9 +60,15 @@ public sealed class MainWindow : Window
         auto.Checked+=(_,_)=>{settings.AutoUpdate=true;Save();};auto.Unchecked+=(_,_)=>{settings.AutoUpdate=false;Save();};bar.Children.Add(auto);
         root.Children.Add(bar);
         status.TextWrapping=TextWrapping.Wrap; status.Foreground=accent; status.Margin=new Thickness(0,0,0,16); root.Children.Add(status);
-        root.Children.Add(devices);
+        var columns=new Grid();
+        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(240)});
+        devices.Margin=new Thickness(0,0,12,0);
+        columns.Children.Add(devices);
+        Grid.SetColumn(available,1);columns.Children.Add(available);
+        root.Children.Add(columns);
         Loaded+=(_,_)=>{Refresh(true);timer.Start();if(settings.AutoUpdate)CheckUpdate(false);};
-        timer.Tick+=(_,_)=>{if(!busy && Mouse.LeftButton!=MouseButtonState.Pressed && !AnyComboOpen(this))Refresh(false);};
+        timer.Tick+=(_,_)=>{if(!busy && !dragging && Mouse.LeftButton!=MouseButtonState.Pressed && !AnyComboOpen(this))Refresh(false);};
         Closed+=(_,_)=>{timer.Stop();audio.Dispose();};
     }
     static bool AnyComboOpen(DependencyObject node)
@@ -67,93 +82,158 @@ public sealed class MainWindow : Window
     TextBlock Label(string text,double size=14,Brush? color=null)=>new(){Text=text,FontSize=size,Foreground=color??Brushes.White,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,4)};
     Button Button(string text,Action action)
     {
-        var b=new Button{Content=text,Padding=new Thickness(12,7,12,7),Margin=new Thickness(0,0,8,4),Background=surface,Foreground=Brushes.White,BorderBrush=accent,Cursor=Cursors.Hand};
+        var b=new Button{Content=text,Padding=new Thickness(9,4,9,4),Margin=new Thickness(0,0,8,4),Background=surface,Foreground=Brushes.White,BorderBrush=accent,Cursor=Cursors.Hand};
         b.Click+=(_,_)=>{try{action();}catch(Exception ex){status.Text="Aktion nicht möglich: "+ex.Message;}};return b;
     }
-    Border Card(StackPanel panel)=>new(){Background=surface,CornerRadius=new CornerRadius(10),Padding=new Thickness(18),Margin=new Thickness(0,0,0,15),Child=panel};
+    Border Card(StackPanel panel)=>new(){Background=surface,CornerRadius=new CornerRadius(10),Padding=new Thickness(12),Margin=new Thickness(0,0,0,10),Child=panel};
     void Refresh(bool force)
     {
         try {
             var latest=audio.Read();
-            if(!settings.Initialized && latest.Count>0) {
-                try{settings.Outputs.Add(audio.DefaultId());}catch{}
-                foreach(var d in latest)if(settings.Outputs.Count<2&&!settings.Outputs.Contains(d.Id))settings.Outputs.Add(d.Id);
-                settings.Initialized=true;Save();
-            }
             // Rebuild only when devices, sessions or values change. Never rebuild during pointer interactions.
-            var fingerprint=JsonSerializer.Serialize(latest)+JsonSerializer.Serialize(settings.Outputs);
+            var fingerprint=JsonSerializer.Serialize(latest)+JsonSerializer.Serialize(settings.Outputs)+JsonSerializer.Serialize(settings.Assignments);
             if(!force && fingerprint==shape)return;
             shape=fingerprint;snapshot=latest;Render();
-            if(force)status.Text="Bereit. Programme erscheinen, sobald Windows eine Audiositzung für sie erstellt.";
+            if(force)status.Text="Ausgang hinzufügen, dann Programme aus der Seitenleiste dorthin ziehen.";
         } catch(Exception ex){status.Text="Audiogeräte konnten nicht gelesen werden: "+ex.Message;}
     }
+    List<AudioApp> Sessions(string key) => snapshot.SelectMany(o=>o.Apps)
+        .Where(a=>StringComparer.OrdinalIgnoreCase.Equals(a.Key,key) && !a.Pids.Contains(0u)).ToList();
+
     void Render()
     {
         var missing=snapshot.Where(o=>!settings.Outputs.Contains(o.Id)).ToList();
         string? selected=(addDevice.SelectedItem as Output)?.Id;
         addDevice.ItemsSource=missing;addDevice.DisplayMemberPath="Name";
         addDevice.SelectedItem=missing.FirstOrDefault(x=>x.Id==selected)??missing.FirstOrDefault();
-        devices.Children.Clear();
+        devices.Children.Clear();available.Children.Clear();
         foreach(var id in settings.Outputs.Distinct())
         {
             var output=snapshot.FirstOrDefault(o=>o.Id==id);
-            if(output==null){
-                var offline=new StackPanel();offline.Children.Add(Label("Ausgang momentan getrennt",18,accent));
-                offline.Children.Add(Button("Aus Ansicht entfernen",()=>Remove(id,null)));devices.Children.Add(Card(offline));continue;
-            }
             var p=new StackPanel();
             var header=new DockPanel();
-            var remove=Button("Entfernen",()=>Remove(id,output));DockPanel.SetDock(remove,Dock.Right);header.Children.Add(remove);
-            header.Children.Add(Label(output.Name,21,accent));p.Children.Add(header);
-            p.Children.Add(VolumeRow("Gesamtlautstärke",output.Volume,output.Muted,
+            var remove=Button("Entfernen",()=>Remove(id));DockPanel.SetDock(remove,Dock.Right);header.Children.Add(remove);
+            header.Children.Add(Label(output?.Name??"Ausgang momentan getrennt",18,accent));p.Children.Add(header);
+            if(output!=null)p.Children.Add(VolumeRow("Gesamt",output.Volume,output.Muted,
                 v=>audio.DeviceVolume(id,v,null),m=>audio.DeviceVolume(id,null,m)));
-            p.Children.Add(Label("Programme",15,accent));
-            if(output.Apps.Count==0)p.Children.Add(Label("Noch keine Audiositzungen auf diesem Ausgang.",13,Brushes.LightGray));
-            foreach(var app in output.Apps)p.Children.Add(AppRow(app));
-            devices.Children.Add(Card(p));
-        }
-        var outside=snapshot.Where(x=>!settings.Outputs.Contains(x.Id)).SelectMany(x=>x.Apps).ToList();
-        if(outside.Count>0){
-            var p=new StackPanel();p.Children.Add(Label("Programme auf anderen Ausgängen",19,accent));
-            foreach(var app in outside)p.Children.Add(AppRow(app));devices.Children.Add(Card(p));
+            var keys=settings.Assignments.Where(x=>x.Value==id).Select(x=>x.Key).ToList();
+            if(keys.Count==0)p.Children.Add(Label("Programm hierher ziehen",13,Brushes.LightGray));
+            foreach(var key in keys)p.Children.Add(AppRow(key,id));
+            var card=Card(p);
+            if(output!=null)DropTarget(card,key=>Assign(key,id));
+            devices.Children.Add(card);
         }
         if(settings.Outputs.Count==0)devices.Children.Add(Label("Wähle oben ein Audiogerät und füge es hinzu.",16));
+        var free=new StackPanel();free.Children.Add(Label("Verfügbare Programme",17,accent));
+        free.Children.Add(Label("Zum Ausgang ziehen",12,Brushes.LightGray));
+        var unassigned=snapshot.SelectMany(x=>x.Apps).Where(a=>!a.Pids.Contains(0u)&&!settings.Assignments.ContainsKey(a.Key))
+            .GroupBy(a=>a.Key,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).OrderBy(a=>a.Name).ToList();
+        foreach(var app in unassigned)free.Children.Add(DragHeader(app.Key,app.Name));
+        if(unassigned.Count==0)free.Children.Add(Label("Keine freien Audiositzungen",12,Brushes.LightGray));
+        free.Children.Add(Label("Hierher zurückziehen: Windows-Standard",12,Brushes.LightGray));
+        var freeCard=Card(free);
+        DropTarget(freeCard,key=>{if(settings.Assignments.ContainsKey(key))Assign(key,null);});
+        available.Children.Add(freeCard);
     }
-    void Remove(string id,Output? output)
+
+    void DropTarget(Border card,Action<string> assign)
     {
-        if(output!=null && MessageBox.Show("Ausgang aus der Ansicht entfernen? Aktive Programme werden nach Möglichkeit auf Windows-Standard zurückgesetzt.","Ausgang entfernen",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-        var errors=new List<string>();
-        if(output!=null)foreach(var app in output.Apps.Where(a=>!a.Pids.Contains(0u)))try{audio.Route(app,null);}catch(Exception ex){errors.Add(app.Name+": "+ex.Message);}
-        if(errors.Count>0){status.Text="Ausgang nicht entfernt: "+string.Join("; ",errors);return;}
+        card.AllowDrop=true;
+        card.DragOver+=(_,e)=>{e.Effects=e.Data.GetDataPresent(DragFormat)?DragDropEffects.Move:DragDropEffects.None;e.Handled=true;};
+        card.Drop+=(_,e)=>{
+            e.Handled=true;
+            if(e.Data.GetData(DragFormat) is string key)try{assign(key);}catch(Exception ex){status.Text="Routing fehlgeschlagen: "+ex.Message;}
+        };
+    }
+
+    void Assign(string key,string? target)
+    {
+        var sessions=Sessions(key);
+        if(sessions.Count==0)throw new InvalidOperationException("Starte das Programm mit Audio, um die Zuordnung zu ändern.");
+        if(target!=null&&!settings.Outputs.Contains(target))throw new InvalidOperationException("Ausgang nicht hinzugefügt.");
+        var first=sessions[0];
+        var combined=first with { Pids=sessions.SelectMany(a=>a.Pids).Distinct().ToArray() };
+        audio.Route(combined,target);
+        if(target==null)settings.Assignments.Remove(key);
+        else settings.Assignments[key]=target;
+        Save();Refresh(true);
+        status.Text=first.Name+" → "+(snapshot.FirstOrDefault(o=>o.Id==target)?.Name??"Windows-Standard")+". Falls nötig, Programm neu starten.";
+    }
+
+    void Remove(string id)
+    {
+        var keys=settings.Assignments.Where(x=>x.Value==id).Select(x=>x.Key).ToList();
+        if(keys.Any(key=>Sessions(key).Count==0)){status.Text="Bitte zuerst die inaktiven zugeordneten Programme mit Audio starten, damit Windows ihre Routen zurücksetzen kann.";return;}
+        if(keys.Count>0 && MessageBox.Show("Zugeordnete Programme auf Windows-Standard zurücksetzen?","Ausgang entfernen",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+        foreach(var key in keys)Assign(key,null);
         settings.Outputs.RemoveAll(x=>x==id);Save();Refresh(true);
     }
-    FrameworkElement AppRow(AudioApp app)
+
+    FrameworkElement DragHeader(string key,string name)
     {
-        var p=new StackPanel{Margin=new Thickness(0,9,0,6)};
-        var row=new DockPanel();
-        var choices=snapshot.Where(o=>settings.Outputs.Contains(o.Id)&&o.Id!=app.DeviceId).ToList();
-        choices.Insert(0,new Output("","Windows-Standard",0,false,new()));
-        var route=new ComboBox{Width=215,ItemsSource=choices,DisplayMemberPath="Name",SelectedIndex=-1,IsEnabled=!app.Pids.Contains(0u),ToolTip="Zielgerät auswählen"};
-        DockPanel.SetDock(route,Dock.Right);
-        row.Children.Add(route);
-        row.Children.Add(Label(app.Name,15));p.Children.Add(row);
-        route.SelectionChanged+=(_,_)=>{
-            if(route.SelectedItem is not Output target)return;
-            try{audio.Route(app,target.Id==""?null:target.Id);status.Text=app.Name+" → "+target.Name+". Manche Anwendungen müssen neu gestartet werden.";}
-            catch(Exception ex){status.Text="Routing fehlgeschlagen: "+ex.Message;}
-            route.SelectedIndex=-1;
+        var panel=new DockPanel{Margin=new Thickness(0,3,0,3),Background=Brushes.Transparent,Cursor=Cursors.Hand,ToolTip="Ziehen: "+name};
+        var image=AppIcon(key);
+        if(image!=null){var icon=new Image{Source=image,Width=20,Height=20,Margin=new Thickness(0,0,8,0),VerticalAlignment=VerticalAlignment.Center};DockPanel.SetDock(icon,Dock.Left);panel.Children.Add(icon);}
+        else {var fallback=Label("♪",18,accent);fallback.Margin=new Thickness(0,0,8,0);DockPanel.SetDock(fallback,Dock.Left);panel.Children.Add(fallback);}
+        var title=Label(name,14);title.TextWrapping=TextWrapping.NoWrap;title.TextTrimming=TextTrimming.CharacterEllipsis;panel.Children.Add(title);
+        Point? origin=null;
+        panel.PreviewMouseLeftButtonDown+=(_,e)=>origin=e.GetPosition(panel);
+        panel.PreviewMouseLeftButtonUp+=(_,_)=>origin=null;
+        panel.MouseLeave+=(_,_)=>{if(Mouse.LeftButton!=MouseButtonState.Pressed)origin=null;};
+        panel.PreviewMouseMove+=(_,e)=>{
+            if(origin is not Point p || e.LeftButton!=MouseButtonState.Pressed || dragging)return;
+            var at=e.GetPosition(panel);
+            if(Math.Abs(at.X-p.X)<SystemParameters.MinimumHorizontalDragDistance && Math.Abs(at.Y-p.Y)<SystemParameters.MinimumVerticalDragDistance)return;
+            origin=null;dragging=true;
+            try{DragDrop.DoDragDrop(panel,new DataObject(DragFormat,key),DragDropEffects.Move);}
+            finally{dragging=false;}
         };
-        p.Children.Add(VolumeRow("Lautstärke",app.Volume,app.Muted,
-            v=>audio.AppVolume(app,v,null),m=>audio.AppVolume(app,null,m)));
+        return panel;
+    }
+
+    FrameworkElement AppRow(string key,string target)
+    {
+        var list=Sessions(key);
+        var p=new StackPanel{Margin=new Thickness(0,5,0,3)};
+        var row=new DockPanel();
+        var clear=Button("×",()=>Assign(key,null));clear.ToolTip="Zuordnung entfernen";clear.IsEnabled=list.Count>0;DockPanel.SetDock(clear,Dock.Right);row.Children.Add(clear);
+        var name=list.FirstOrDefault()?.Name??Path.GetFileNameWithoutExtension(key);
+        row.Children.Add(DragHeader(key,name));p.Children.Add(row);
+        if(list.Count==0){p.Children.Add(Label("Momentan inaktiv",12,Brushes.LightGray));return p;}
+        var actual=list.Where(a=>a.DeviceId==target).ToList();
+        if(actual.Count!=list.Count)p.Children.Add(Label("Aktuelle Wiedergabe noch nicht vollständig am Ziel; ggf. Programm neu starten.",12,Brushes.LightGray));
+        var controls=actual.Count>0?actual:list;
+        p.Children.Add(VolumeRow("Pegel",controls[0].Volume,controls.All(a=>a.Muted),
+            v=>{foreach(var app in controls)audio.AppVolume(app,v,null);},m=>{foreach(var app in controls)audio.AppVolume(app,null,m);}));
         return p;
     }
+
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+    static extern uint ExtractIconEx(string file,int index,IntPtr[]? large,IntPtr[]? small,uint count);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+    ImageSource? AppIcon(string path)
+    {
+        if(icons.TryGetValue(path,out var cached))return cached;
+        ImageSource? result=null;
+        if(File.Exists(path)) {
+            var handles=new IntPtr[1];
+            try {
+                if(ExtractIconEx(path,0,null,handles,1)>0&&handles[0]!=IntPtr.Zero){
+                    var image=Imaging.CreateBitmapSourceFromHIcon(handles[0],Int32Rect.Empty,BitmapSizeOptions.FromWidthAndHeight(24,24));
+                    image.Freeze();result=image;
+                }
+            }catch{}finally{if(handles[0]!=IntPtr.Zero)DestroyIcon(handles[0]);}
+        }
+        icons[path]=result;return result;
+    }
+
     FrameworkElement VolumeRow(string name,float initial,bool muted,Action<float> apply,Action<bool> applyMute)
     {
-        var row=new Grid{Margin=new Thickness(0,5,0,12)};
-        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(130)});
-        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(62)});
-        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(130)});
+        var row=new Grid{Margin=new Thickness(0,3,0,5),HorizontalAlignment=HorizontalAlignment.Left};
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(69)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(160)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(48)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(94)});
         var label=Label(name,13);row.Children.Add(label);
         var slider=new Slider{Minimum=0,Maximum=100,Value=initial*100,IsEnabled=!muted,Margin=new Thickness(8,0,8,0),VerticalAlignment=VerticalAlignment.Center,IsMoveToPointEnabled=true,Ticks=new DoubleCollection{0,25,50,75,100}};
         Grid.SetColumn(slider,1);row.Children.Add(slider);

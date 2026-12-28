@@ -1,10 +1,12 @@
 # Sound Splitter by Maximilian
 
-Windows x64 Audio Manager – Entwicklungsstand 0.1.0 (Testversion).
+Windows x64 Audio Manager – Entwicklungsstand 0.2.0 (Testversion).
 
 ## Funktionen in dieser Entwicklungsfassung
 
-- Aktive Windows-Wiedergabegeräte erkennen und beliebig viele unterschiedliche Geräte zur Mixeransicht hinzufügen oder entfernen.
+- Wiedergabegeräte zunächst manuell hinzufügen. Keine automatisch angelegten Mixer-Ausgänge; bei der Migration von 0.1.0 wird die alte Ansicht einmalig geleert, ohne Windows-Routen automatisch zu ändern.
+- Freie Programme erscheinen in der Seitenleiste mit Originalsymbol aus der ausführbaren Datei, sofern verfügbar. Per Drag & Drop einem Ausgang zuweisen, zwischen Ausgängen verschieben oder zur Seitenleiste zurückziehen (Windows-Standard).
+- Kompakte Ausgangskarten und Lautstärkeregler (160 px), gespeicherte manuelle Zuordnungen. Die Anzeige unterscheidet zugewiesene Programme von tatsächlichen Audiositzungen; nicht aktive Programme bleiben als inaktiv sichtbar.
 - Masterlautstärke und Stummschaltung pro Ausgang.
 - Individuelle Anwendungslautstärke über Windows Core Audio.
 - Stummschaltung als eigener Zustand: Der Lautstärkewert wird nicht auf null gesetzt. Beim Aufheben bleibt der letzte Pegel erhalten. Windows verwaltet die Audiositzungslautstärke.
@@ -14,7 +16,7 @@ Windows x64 Audio Manager – Entwicklungsstand 0.1.0 (Testversion).
 
 ## Grenzen / vor Release prüfen
 
-Windows 10 (1809+) / 11, x64. Keine separate Audio-Treiberinstallation. Browser-Tabs innerhalb desselben Browsers lassen sich mit der gegenwärtigen Anwendungserkennung nicht einzeln routen; dafür ist eine separate Browser-Erweiterung erforderlich. Audio-Duplikation ist noch nicht verfügbar. Apps können feste Endpunkte oder exklusiven Modus verwenden und müssen gegebenenfalls neu gestartet werden. Das Entfernen eines Ausgangs setzt nur aktuelle, sichtbare Audiositzungen nach Möglichkeit auf Windows-Standard zurück; inaktive App-Regeln bleiben ggf. in Windows erhalten. Physische Audiogeräte werden dabei nicht deaktiviert. Anwendungen mit mehreren Audiositzungen werden pro ausführbarer Datei gruppiert; die Anzeige nutzt den ersten Sitzungsskalierungswert. Die Schnittstelle für das Routing ist nicht offiziell dokumentiert und kann durch Windows-Updates inkompatibel werden. Eine aktive Sitzung ist nötig, damit eine Anwendung angezeigt werden kann.
+Windows 10 (1809+) / 11, x64. Keine separate Audio-Treiberinstallation. Browser-Tabs innerhalb desselben Browsers lassen sich mit der gegenwärtigen Anwendungserkennung nicht einzeln routen; dafür ist eine separate Browser-Erweiterung erforderlich. Audio-Duplikation ist noch nicht verfügbar. Apps können feste Endpunkte oder exklusiven Modus verwenden und müssen gegebenenfalls neu gestartet werden. Das Entfernen eines Ausgangs setzt nur die in Sound Splitter manuell zugewiesenen Anwendungen auf Windows-Standard zurück; inaktive zugewiesene Apps müssen dafür zunächst mit Audio gestartet werden. Frühere Windows-Routen werden bei der Migration nicht automatisch geändert. Physische Audiogeräte werden dabei nicht deaktiviert. Anwendungen mit mehreren Audiositzungen werden pro ausführbarer Datei gruppiert; die Anzeige nutzt den ersten Sitzungsskalierungswert. Die Schnittstelle für das Routing ist nicht offiziell dokumentiert und kann durch Windows-Updates inkompatibel werden. Eine aktive Sitzung ist nötig, damit eine Anwendung angezeigt werden kann.
 
 ## Build
 
@@ -32,7 +34,7 @@ Die Versionsnummer in der Projektdatei muss mit einem Release-Tag (z. B. v0.1.0)
 1. Installer auf Windows x64 als normaler Nutzer testen, Installationspfad, UAC, Verknüpfung, Start und Deinstallation kontrollieren.
 2. Zwei getrennte Wiedergabegeräte mit Browser und Spiel prüfen. Ein drittes Gerät hinzufügen/entfernen.
 3. Per-App-Pegel auf 65 % setzen, stumm / wieder laut schalten; 65 % muss erhalten bleiben. Masterlautstärke identisch testen.
-4. App auf einen anderen Ausgang und auf Windows-Standard routen, ggf. App neu starten; tatsächliches Signal auf beiden Geräten prüfen.
+4. Leere Startansicht prüfen, zwei Ausgänge hinzufügen, Discord/Opera in der Seitenleiste mit Symbolen prüfen und per Drag & Drop zuweisen, umhängen oder zur Seitenleiste zurückziehen. Bei Bedarf App neu starten; tatsächliches Signal auf beiden Geräten prüfen. Kompakte Regler und gespeicherte Zuordnungen nach Neustart prüfen.
 5. Audio-Endpunkt abziehen, wieder verbinden und die gespeicherte Ansicht prüfen.
 6. Updates erst mit zwei stabilen Test-Releases prüfen. Abbruch bei fehlender oder falscher Prüfsumme, Prompt bei UAC, kein Downgrade.
 7. Bei unbekannten Windows-Versionen Routing-Fehler prüfen. Installer ist noch nicht Authenticode-signiert, Windows SmartScreen kann warnen.
