@@ -16,12 +16,21 @@ public sealed class MixerSettings
     public List<string> Outputs { get; set; } = new();
     public bool ManualLayout { get; set; }
     public Dictionary<string,string> Assignments { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool CableMigrationDone { get; set; }
+    public string? FallbackId { get; set; }
+    public List<string> PendingReset { get; set; } = new();
     public bool AutoUpdate { get; set; } = true;
 }
 
 public sealed class MainWindow : Window
 {
     readonly Audio audio = new();
+    CableBridge? bridge;
+    bool active, cableSelected, renderingFallback;
+    readonly TextBlock activation = new();
+    readonly ComboBox fallback = new();
+    readonly Dictionary<string,string> applied = new(StringComparer.OrdinalIgnoreCase);
+    readonly int ownPid=Environment.ProcessId;
     readonly MixerSettings settings;
     readonly string settingsFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Sound Splitter","settings.json");
     readonly StackPanel root = new(), devices = new(), available = new();
@@ -30,7 +39,7 @@ public sealed class MainWindow : Window
     bool dragging;
     readonly TextBlock status = new();
     readonly ComboBox addDevice = new();
-    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(4) };
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
     readonly Brush surface = new SolidColorBrush(Color.FromRgb(32,34,47));
     readonly Brush accent = new SolidColorBrush(Color.FromRgb(161,134,255));
     List<Output> snapshot = new();
@@ -41,7 +50,14 @@ public sealed class MainWindow : Window
         settings = Load();
         settings.Assignments = new Dictionary<string,string>(settings.Assignments ?? new Dictionary<string,string>(), StringComparer.OrdinalIgnoreCase);
         if(!settings.ManualLayout) { settings.Outputs.Clear(); settings.Assignments.Clear(); settings.ManualLayout=true; Save(); }
-        Title = "Sound Splitter by Maximilian — 0.2.0 Testversion";
+        settings.PendingReset ??= new();
+        if(!settings.CableMigrationDone){
+            // Prior versions applied all explicit assignments directly to Windows.
+            // Reset those rules when inactive; retain the user's chosen layout.
+            settings.PendingReset.AddRange(settings.Assignments.Keys.Where(k=>!settings.PendingReset.Contains(k,StringComparer.OrdinalIgnoreCase)));
+            settings.CableMigrationDone=true;Save();
+        }
+        Title = "Sound Splitter by Maximilian — 0.3.0";
         Width=1000; Height=690; MinWidth=760; MinHeight=450;
         Background = new SolidColorBrush(Color.FromRgb(20,21,30)); Foreground=Brushes.White;
         FontFamily=new FontFamily("Segoe UI"); FontSize=14;
@@ -49,7 +65,7 @@ public sealed class MainWindow : Window
         var scroll=new ScrollViewer{Content=root,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         Content=scroll;
         var title=Label("Sound Splitter",30); title.FontWeight=FontWeights.SemiBold; root.Children.Add(title);
-        root.Children.Add(Label("by Maximilian  ·  Windows x64  ·  0.2.0 Testversion",13,accent));
+        root.Children.Add(Label("by Maximilian  ·  Windows x64  ·  0.3.0 · Cable-Modus",13,accent));
         var bar=new WrapPanel{Margin=new Thickness(0,20,0,14)};
         addDevice.Width=275; addDevice.Margin=new Thickness(0,0,8,4); bar.Children.Add(addDevice);
         bar.Children.Add(Button("+ Ausgang",()=>{ if(addDevice.SelectedItem is Output d) { settings.Outputs.Add(d.Id); Save(); Refresh(true); } }));
@@ -60,6 +76,17 @@ public sealed class MainWindow : Window
         auto.Checked+=(_,_)=>{settings.AutoUpdate=true;Save();};auto.Unchecked+=(_,_)=>{settings.AutoUpdate=false;Save();};bar.Children.Add(auto);
         root.Children.Add(bar);
         status.TextWrapping=TextWrapping.Wrap; status.Foreground=accent; status.Margin=new Thickness(0,0,0,16); root.Children.Add(status);
+        var mode=new StackPanel{Margin=new Thickness(0,0,0,10)};
+        activation.TextWrapping=TextWrapping.Wrap;activation.Foreground=accent;activation.FontSize=14;mode.Children.Add(activation);
+        var fallbackRow=new DockPanel{Margin=new Thickness(0,5,0,0)};
+        var fallbackLabel=Label("Standard für freie Programme:",12,Brushes.LightGray);DockPanel.SetDock(fallbackLabel,Dock.Left);fallbackRow.Children.Add(fallbackLabel);
+        fallback.Width=250;fallback.HorizontalAlignment=HorizontalAlignment.Left;fallback.DisplayMemberPath="Name";fallback.ToolTip="Nicht zugewiesener Cable-Ton wird hier ausgegeben.";
+        fallbackRow.Children.Add(fallback);mode.Children.Add(fallbackRow);
+        fallback.SelectionChanged+=(_,_)=>{
+            if(renderingFallback)return;
+            if(fallback.SelectedItem is Output d){settings.FallbackId=d.Id;Save();Refresh(true);}
+        };
+        root.Children.Add(Card(mode));
         var columns=new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(240)});
@@ -69,7 +96,11 @@ public sealed class MainWindow : Window
         root.Children.Add(columns);
         Loaded+=(_,_)=>{Refresh(true);timer.Start();if(settings.AutoUpdate)CheckUpdate(false);};
         timer.Tick+=(_,_)=>{if(!busy && !dragging && Mouse.LeftButton!=MouseButtonState.Pressed && !AnyComboOpen(this))Refresh(false);};
-        Closed+=(_,_)=>{timer.Stop();audio.Dispose();};
+        Closing+=(_,e)=>{
+            if(cableSelected){e.Cancel=true;WindowState=WindowState.Minimized;status.Text="Sound Splitter läuft weiter. Wähle zum Beenden zuerst ein anderes Windows-Wiedergabegerät.";return;}
+            try{ResetPending();}catch{}
+        };
+        Closed+=(_,_)=>{timer.Stop();StopBridge();audio.Dispose();};
     }
     static bool AnyComboOpen(DependencyObject node)
     {
@@ -86,35 +117,121 @@ public sealed class MainWindow : Window
         b.Click+=(_,_)=>{try{action();}catch(Exception ex){status.Text="Aktion nicht möglich: "+ex.Message;}};return b;
     }
     Border Card(StackPanel panel)=>new(){Background=surface,CornerRadius=new CornerRadius(10),Padding=new Thickness(12),Margin=new Thickness(0,0,0,10),Child=panel};
+    void StopBridge()
+    {
+        if(bridge!=null){bridge.Dispose();bridge=null;}
+        active=false;applied.Clear();
+    }
+    List<AudioApp> Sessions(string key) => snapshot.SelectMany(o=>o.Apps)
+        .Where(a=>StringComparer.OrdinalIgnoreCase.Equals(a.Key,key) && !a.Pids.Contains(0u) && !a.Pids.Contains((uint)ownPid)).ToList();
+    AudioApp? Combine(string key)
+    {
+        var list=Sessions(key);
+        return list.Count==0?null:list[0] with {Pids=list.SelectMany(a=>a.Pids).Distinct().OrderBy(x=>x).ToArray()};
+    }
+    void ResetPending()
+    {
+        bool changed=false;
+        foreach(var key in settings.PendingReset.Distinct(StringComparer.OrdinalIgnoreCase).ToArray())
+        {
+            if(active && settings.Assignments.ContainsKey(key))continue;
+            var app=Combine(key);if(app==null)continue;
+            try{
+                audio.Route(app,null);
+                settings.PendingReset.RemoveAll(k=>StringComparer.OrdinalIgnoreCase.Equals(k,key));
+                applied.Remove(key);changed=true;
+            }catch(Exception ex){status.Text="Windows-Standard für "+app.Name+" nicht wiederhergestellt: "+ex.Message;}
+        }
+        if(changed)Save();
+    }
+    void ApplyAssigned()
+    {
+        if(!active)return;
+        foreach(var entry in settings.Assignments.ToArray())
+        {
+            var key=entry.Key;var target=entry.Value;
+            var app=Combine(key);
+            if(app==null){applied.Remove(key);continue;}
+            if(!settings.Outputs.Contains(target)||!snapshot.Any(o=>o.Id==target&&!CableBridge.IsCable(o.Name))){
+                if(applied.Remove(key))try{audio.Route(app,null);}catch(Exception ex){status.Text=ex.Message;}
+                continue;
+            }
+            var stamp=target+"|"+string.Join(",",app.Pids);
+            if(applied.TryGetValue(key,out var last)&&last==stamp)continue;
+            if(!settings.PendingReset.Contains(key,StringComparer.OrdinalIgnoreCase)){settings.PendingReset.Add(key);Save();}
+            try{audio.Route(app,target);applied[key]=stamp;}
+            catch(Exception ex){status.Text="Routing für "+app.Name+" fehlgeschlagen: "+ex.Message;}
+        }
+    }
+    void SyncActivation()
+    {
+        string? defaultId=null;
+        try{defaultId=audio.DefaultId();}catch{}
+        var selected=snapshot.FirstOrDefault(x=>x.Id==defaultId);
+        cableSelected=selected!=null&&CableBridge.IsCable(selected.Name);
+        var physical=snapshot.Where(o=>!CableBridge.IsCable(o.Name)).ToList();
+        if(!cableSelected&&selected!=null&&settings.FallbackId==null){
+            settings.FallbackId=selected.Id;Save();
+        }
+        var dest=physical.FirstOrDefault(o=>o.Id==settings.FallbackId);
+        renderingFallback=true;
+        try{
+            fallback.ItemsSource=physical;fallback.SelectedItem=dest;
+        }finally{renderingFallback=false;}
+        if(!cableSelected)
+        {
+            if(bridge!=null)StopBridge();
+            activation.Text="Inaktiv – wähle CABLE In (VB-Audio Virtual Cable) als Windows-Wiedergabegerät.";
+            ResetPending();return;
+        }
+        if(dest==null)
+        {
+            if(bridge!=null)StopBridge();
+            activation.Text="Cable ausgewählt – bitte einen Standard-Ausgang für freie Programme wählen. Bis dahin ggf. kein Ton.";
+            ResetPending();return;
+        }
+        if(bridge!=null&&(bridge.SourceId!=selected!.Id||bridge.DestinationId!=dest.Id))StopBridge();
+        if(bridge?.Error!=null)
+        {
+            activation.Text="Cable-Weiterleitung gestört: "+bridge.Error+" – bitte anderes Windows-Wiedergabegerät auswählen.";
+            active=false;ResetPending();return;
+        }
+        if(bridge==null)
+        {
+            try{bridge=new CableBridge(selected!.Id,dest.Id);}
+            catch(Exception ex){active=false;activation.Text="Cable konnte nicht gestartet werden: "+ex.Message+" – bitte anderes Windows-Wiedergabegerät wählen.";ResetPending();return;}
+        }
+        active=true;
+        activation.Text="Aktiv · freie Programme → "+dest.Name;
+        ResetPending();ApplyAssigned();
+    }
     void Refresh(bool force)
     {
         try {
             var latest=audio.Read();
-            // Rebuild only when devices, sessions or values change. Never rebuild during pointer interactions.
-            var fingerprint=JsonSerializer.Serialize(latest)+JsonSerializer.Serialize(settings.Outputs)+JsonSerializer.Serialize(settings.Assignments);
+            snapshot=latest;
+            SyncActivation();
+            var fingerprint=JsonSerializer.Serialize(latest)+JsonSerializer.Serialize(settings.Outputs)+JsonSerializer.Serialize(settings.Assignments)+active;
             if(!force && fingerprint==shape)return;
-            shape=fingerprint;snapshot=latest;Render();
+            shape=fingerprint;Render();
             if(force)status.Text="Ausgang hinzufügen, dann Programme aus der Seitenleiste dorthin ziehen.";
         } catch(Exception ex){status.Text="Audiogeräte konnten nicht gelesen werden: "+ex.Message;}
     }
-    List<AudioApp> Sessions(string key) => snapshot.SelectMany(o=>o.Apps)
-        .Where(a=>StringComparer.OrdinalIgnoreCase.Equals(a.Key,key) && !a.Pids.Contains(0u)).ToList();
-
     void Render()
     {
-        var missing=snapshot.Where(o=>!settings.Outputs.Contains(o.Id)).ToList();
+        var missing=snapshot.Where(o=>!settings.Outputs.Contains(o.Id)&&!CableBridge.IsCable(o.Name)).ToList();
         string? selected=(addDevice.SelectedItem as Output)?.Id;
         addDevice.ItemsSource=missing;addDevice.DisplayMemberPath="Name";
         addDevice.SelectedItem=missing.FirstOrDefault(x=>x.Id==selected);
         devices.Children.Clear();available.Children.Clear();
         foreach(var id in settings.Outputs.Distinct())
         {
-            var output=snapshot.FirstOrDefault(o=>o.Id==id);
+            var output=snapshot.FirstOrDefault(o=>o.Id==id&&!CableBridge.IsCable(o.Name));
             var p=new StackPanel();
             var header=new DockPanel();
             var remove=Button("Entfernen",()=>Remove(id));DockPanel.SetDock(remove,Dock.Right);header.Children.Add(remove);
             header.Children.Add(Label(output?.Name??"Ausgang momentan getrennt",18,accent));p.Children.Add(header);
-            if(output!=null)p.Children.Add(VolumeRow("Gesamt",output.Volume,output.Muted,
+            if(output!=null&&active)p.Children.Add(VolumeRow("Gesamt",output.Volume,output.Muted,
                 v=>audio.DeviceVolume(id,v,null),m=>audio.DeviceVolume(id,null,m)));
             var keys=settings.Assignments.Where(x=>x.Value==id).Select(x=>x.Key).ToList();
             if(keys.Count==0)p.Children.Add(Label("Programm hierher ziehen",13,Brushes.LightGray));
@@ -126,7 +243,7 @@ public sealed class MainWindow : Window
         if(settings.Outputs.Count==0)devices.Children.Add(Label("Wähle oben ein Audiogerät und füge es hinzu.",16));
         var free=new StackPanel();free.Children.Add(Label("Verfügbare Programme",17,accent));
         free.Children.Add(Label("Zum Ausgang ziehen",12,Brushes.LightGray));
-        var unassigned=snapshot.SelectMany(x=>x.Apps).Where(a=>!a.Pids.Contains(0u)&&!settings.Assignments.ContainsKey(a.Key))
+        var unassigned=snapshot.SelectMany(x=>x.Apps).Where(a=>!a.Pids.Contains(0u)&&!a.Pids.Contains((uint)ownPid)&&!settings.Assignments.ContainsKey(a.Key))
             .GroupBy(a=>a.Key,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).OrderBy(a=>a.Name).ToList();
         foreach(var app in unassigned)free.Children.Add(DragHeader(app.Key,app.Name));
         if(unassigned.Count==0)free.Children.Add(Label("Keine freien Audiositzungen",12,Brushes.LightGray));
@@ -148,24 +265,19 @@ public sealed class MainWindow : Window
 
     void Assign(string key,string? target)
     {
-        var sessions=Sessions(key);
-        if(sessions.Count==0)throw new InvalidOperationException("Starte das Programm mit Audio, um die Zuordnung zu ändern.");
         if(target!=null&&!settings.Outputs.Contains(target))throw new InvalidOperationException("Ausgang nicht hinzugefügt.");
-        var first=sessions[0];
-        var combined=first with { Pids=sessions.SelectMany(a=>a.Pids).Distinct().ToArray() };
-        audio.Route(combined,target);
         if(target==null)settings.Assignments.Remove(key);
         else settings.Assignments[key]=target;
+        applied.Remove(key);
         Save();Refresh(true);
-        status.Text=first.Name+" → "+(snapshot.FirstOrDefault(o=>o.Id==target)?.Name??"Windows-Standard")+". Falls nötig, Programm neu starten.";
+        status.Text=active?"Zuweisung gespeichert. Falls nötig, Programm neu starten.":"Zuweisung gespeichert; wird erst bei aktivem Cable-Modus angewendet.";
     }
 
     void Remove(string id)
     {
         var keys=settings.Assignments.Where(x=>x.Value==id).Select(x=>x.Key).ToList();
-        if(keys.Any(key=>Sessions(key).Count==0)){status.Text="Bitte zuerst die inaktiven zugeordneten Programme mit Audio starten, damit Windows ihre Routen zurücksetzen kann.";return;}
         if(keys.Count>0 && MessageBox.Show("Zugeordnete Programme auf Windows-Standard zurücksetzen?","Ausgang entfernen",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-        foreach(var key in keys)Assign(key,null);
+        foreach(var key in keys){settings.Assignments.Remove(key);applied.Remove(key);}
         settings.Outputs.RemoveAll(x=>x==id);Save();Refresh(true);
     }
 
@@ -196,13 +308,15 @@ public sealed class MainWindow : Window
         var list=Sessions(key);
         var p=new StackPanel{Margin=new Thickness(0,5,0,3)};
         var row=new DockPanel();
-        var clear=Button("×",()=>Assign(key,null));clear.ToolTip="Zuordnung entfernen";clear.IsEnabled=list.Count>0;DockPanel.SetDock(clear,Dock.Right);row.Children.Add(clear);
+        var clear=Button("×",()=>Assign(key,null));clear.ToolTip="Zuordnung entfernen";clear.IsEnabled=true;DockPanel.SetDock(clear,Dock.Right);row.Children.Add(clear);
         var name=list.FirstOrDefault()?.Name??Path.GetFileNameWithoutExtension(key);
         row.Children.Add(DragHeader(key,name));p.Children.Add(row);
+        if(!active){p.Children.Add(Label("Gespeichert – Cable-Modus inaktiv",12,Brushes.LightGray));return p;}
         if(list.Count==0){p.Children.Add(Label("Momentan inaktiv",12,Brushes.LightGray));return p;}
         var actual=list.Where(a=>a.DeviceId==target).ToList();
         if(actual.Count!=list.Count)p.Children.Add(Label("Aktuelle Wiedergabe noch nicht vollständig am Ziel; ggf. Programm neu starten.",12,Brushes.LightGray));
-        var controls=actual.Count>0?actual:list;
+        if(actual.Count==0)return p;
+        var controls=actual;
         p.Children.Add(VolumeRow("Pegel",controls[0].Volume,controls.All(a=>a.Muted),
             v=>{foreach(var app in controls)audio.AppVolume(app,v,null);},m=>{foreach(var app in controls)audio.AppVolume(app,null,m);}));
         return p;
@@ -251,7 +365,9 @@ public sealed class MainWindow : Window
     }
     async void CheckUpdate(bool manual)
     {
-        if(busy)return;busy=true;
+        if(busy)return;
+        if(cableSelected){if(manual)status.Text="Vor dem Update bitte ein normales Windows-Wiedergabegerät wählen.";return;}
+        busy=true;
         try{
             if(manual)status.Text="Suche nach stabilen Updates …";
             var update=await Updater.Find();
@@ -260,6 +376,7 @@ public sealed class MainWindow : Window
             status.Text="Update wird heruntergeladen und geprüft …";
             var installer=await Updater.Download(update);
             status.Text="Geprüft. Windows fordert gegebenenfalls Administratorrechte an.";
+            try{var id=audio.DefaultId();if(snapshot.Any(o=>o.Id==id&&CableBridge.IsCable(o.Name))){status.Text="Vor dem Update bitte ein normales Wiedergabegerät auswählen.";return;}}catch{}
             Updater.Install(installer);Application.Current.Shutdown();
         }catch(Exception ex){if(manual)status.Text="Update nicht möglich: "+ex.Message;}
         finally{busy=false;}

@@ -61,8 +61,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" artifacts/*.exe --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sound Splitter $GITHUB_REF_NAME" --generate-notes
-  publish-v020:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.version == '0.2.0'
+  publish-v030:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.version == '0.3.0'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -72,12 +72,12 @@ jobs:
         with:
           name: SoundSplitter-Windows-x64
           path: artifacts
-      - name: Publish explicitly approved 0.2.0 update
+      - name: Publish explicitly approved 0.3.0 update
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view v0.3.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite it."
             exit 0
           fi
-          gh release create v0.2.0 artifacts/SoundSplitter-Setup-0.2.0.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Sound Splitter 0.2.0" --notes "Manuelle Ausgangsauswahl, Drag & Drop, Windows-Programmsymbole und kompakte Regler. Experimenteller Windows-Audio-Manager; virtueller Treiber noch nicht enthalten."
+          gh release create v0.3.0 artifacts/SoundSplitter-Setup-0.3.0.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Sound Splitter 0.3.0" --notes "Experimenteller VB-Audio-Cable-Modus. Auswahl von CABLE In aktiviert den Splitter, andere Standardgeräte deaktivieren ihn. Stereo-Weiterleitung und manuelle Zuweisungen. Eigener Treiber noch nicht enthalten."
