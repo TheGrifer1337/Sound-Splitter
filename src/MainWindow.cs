@@ -105,7 +105,7 @@ public sealed class MainWindow : Window
         var missing=snapshot.Where(o=>!settings.Outputs.Contains(o.Id)).ToList();
         string? selected=(addDevice.SelectedItem as Output)?.Id;
         addDevice.ItemsSource=missing;addDevice.DisplayMemberPath="Name";
-        addDevice.SelectedItem=missing.FirstOrDefault(x=>x.Id==selected)??missing.FirstOrDefault();
+        addDevice.SelectedItem=missing.FirstOrDefault(x=>x.Id==selected);
         devices.Children.Clear();available.Children.Clear();
         foreach(var id in settings.Outputs.Distinct())
         {
@@ -231,7 +231,7 @@ public sealed class MainWindow : Window
     {
         var row=new Grid{Margin=new Thickness(0,3,0,5),HorizontalAlignment=HorizontalAlignment.Left};
         row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(69)});
-        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(160)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(126)});
         row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(48)});
         row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(94)});
         var label=Label(name,13);row.Children.Add(label);

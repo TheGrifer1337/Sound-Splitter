@@ -40,3 +40,5 @@ Die Versionsnummer in der Projektdatei muss mit einem Release-Tag (z. B. v0.1.0)
 7. Bei unbekannten Windows-Versionen Routing-Fehler prüfen. Installer ist noch nicht Authenticode-signiert, Windows SmartScreen kann warnen.
 
 Verwendete Bibliothek: [NAudio](https://github.com/naudio/NAudio), MIT. Die Windows-internen AudioPolicyConfig-ABI-Informationen sind in [EarTrumpet](https://github.com/File-New-Project/EarTrumpet) (MIT) dokumentiert. Keine Audioaufzeichnung oder Cloud-Konten.
+
+0.2.0 wird nach erfolgreichem Windows-Build auf ausdrücklichen Wunsch als reguläres GitHub-Release verteilt. Der virtuelle Audiotreiber ist separat geplant.
