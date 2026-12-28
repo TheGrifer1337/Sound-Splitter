@@ -9,6 +9,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Version>0.2.0</Version>
+    <ApplicationIcon>Assets\SoundSplitter.ico</ApplicationIcon>
     <AssemblyName>SoundSplitter</AssemblyName>
     <Product>Sound Splitter by Maximilian</Product>
   </PropertyGroup>

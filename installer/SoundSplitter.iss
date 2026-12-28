@@ -17,6 +17,7 @@ OutputBaseFilename=SoundSplitter-Setup-{#MyVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\src\Assets\SoundSplitter.ico
 UninstallDisplayIcon={app}\SoundSplitter.exe
 CloseApplications=yes
 RestartApplications=yes

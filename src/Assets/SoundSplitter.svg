@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="stone" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#42464b"/><stop offset=".45" stop-color="#24282c"/><stop offset="1" stop-color="#111316"/>
+    </linearGradient>
+    <linearGradient id="wood" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#ebc28b"/><stop offset=".55" stop-color="#bf8750"/><stop offset="1" stop-color="#86512e"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff5e3"/><stop offset="1" stop-color="#d8c6ab"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="12" y="12" width="232" height="232" rx="50"/></clipPath>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="50" fill="url(#stone)" stroke="#62646a" stroke-width="2"/>
+  <g clip-path="url(#tile)" opacity=".37" fill="none" stroke="#a9a9a8">
+    <path d="M-5 72 Q32 42 57 59 T116 48 T175 22 T260 4" stroke-width="1.7"/>
+    <path d="M3 79 Q32 55 58 64 T116 54" stroke-width=".7"/>
+    <path d="M144 256 Q173 202 197 196 T252 148" stroke-width="1.4"/>
+    <path d="M162 260 Q187 221 209 216 T253 180" stroke-width=".7"/>
+  </g>
+  <path d="M16 178 L40 229 Q48 244 73 244 L129 244 L17 131 Z" fill="url(#wood)" clip-path="url(#tile)"/>
+  <g fill="none" stroke="#704322" opacity=".6" stroke-width="2" clip-path="url(#tile)">
+    <path d="M-15 145 Q47 179 100 252"/><path d="M-15 156 Q33 187 84 247"/><path d="M-3 181 Q30 201 65 250"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke="url(#metal)" stroke-width="14">
+    <path d="M48 128 H65 L78 97 L94 159 L110 106 L121 128 H136"/>
+    <path d="M136 128 C151 128 157 91 179 91 H209"/>
+    <path d="M136 128 C151 128 157 165 179 165 H209"/>
+  </g>
+  <g fill="#e1ae70"><circle cx="210" cy="91" r="10"/><circle cx="210" cy="165" r="10"/></g>
+</svg>
